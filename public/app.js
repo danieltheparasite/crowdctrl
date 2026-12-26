@@ -7,7 +7,7 @@ const store = (box, k, v) => { try { if (v === undefined) return JSON.parse(box.
 const prefs = Object.assign({ name: '', hero: Math.floor(Math.random() * Squad.count), finish: 0 }, store(localStorage, 'ctrl-prefs'));
 let session = store(sessionStorage, 'ctrl-room');
 let state = null, link = null, room = null, shown = '', deadline = 0, toastTimer, heard = 0, online = false;
-let search = '', picking = false, endArmed = false, sentAt = 0, wake;
+let page = '', holding = 0, search = '', picking = false, sentAt = 0, wake;
 
 const save = () => store(sessionStorage, 'ctrl-room', session);
 const savePrefs = () => store(localStorage, 'ctrl-prefs', prefs);
@@ -123,7 +123,7 @@ function leave(tell = true) {
     if (isHost()) link.close(true);
     else { queue('leave'); link.send(session.outbox.at(-1)); const old = link; setTimeout(() => old.close(), 400); }
   } else link?.close();
-  wake?.release?.(); link = room = state = session = null; shown = ''; endArmed = false;
+  wake?.release?.(); page = ''; link = room = state = session = null; shown = '';
   store(sessionStorage, 'ctrl-room', null);
   if (location.search) history.replaceState(null, '', location.pathname);
   status(); render();
@@ -139,7 +139,11 @@ function status() {
 }
 
 /* ───── pieces ───── */
-const logo = () => `<header class="logo small" aria-label="crowd ctrl"><span class="word">crowd</span><span class="cap-logo">ctrl</span></header>`;
+const invited = () => (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 6);
+const logo = () => `<header class="logo small" aria-label="crowd ctrl"><img src="img/crowd.png" alt="crowd"><span class="cap-logo">ctrl</span></header>`;
+const exit = () => isHost()
+  ? '<button id="hold" data-k="hold" data-keep class="hold"><i></i><span>Hold to close room</span></button>'
+  : '<button id="leave" data-k="leave" class="ghost">Leave room</button>';
 const panel = (title, inner, cls = '') => `<section class="panel ${cls}">${title ? `<h2 class="bar">${title}</h2>` : ''}<div class="in">${inner}</div></section>`;
 
 function picker() {
@@ -195,15 +199,15 @@ function awards() {
 /* ───── screens ───── */
 const screens = {
   home() {
-    const invited = (new URLSearchParams(location.search).get('room') || '').toUpperCase().slice(0, 6);
-    return `<header class="logo hero-logo" aria-label="crowd ctrl"><span class="word">crowd</span>
-        <canvas class="keycap" data-keep role="img" aria-label="3D ctrl key. Drag to turn it, tap to press it."></canvas></header>
-      <h1>I blame…</h1>
-      ${panel('Who are you?', `<input id="name" maxlength="14" autocomplete="nickname" placeholder="Your name" aria-label="Your name" value="${esc(prefs.name)}">${picker()}`)}
-      ${invited
-        ? panel('You’re invited', `<input id="code" class="code" maxlength="6" aria-label="Room code" autocomplete="off" value="${esc(invited)}"><button id="join" class="red wide">Join the room</button>`)
-        : panel('Play', `<button id="create" class="red wide">Make a new room</button>
-            <div class="joinrow"><input id="code" class="code" maxlength="6" autocapitalize="characters" autocomplete="off" placeholder="CODE" aria-label="Room code"><button id="join">Join</button></div>`)}`;
+    if (!page) return `<header class="hero-logo"><h1><img src="img/crowd.png" alt="crowd"><span class="sr">ctrl</span></h1>
+        <canvas class="keycap" data-keep tabindex="0" role="button" aria-label="ctrl key. Press it."></canvas></header>
+      <nav class="home-keys"><button id="go-join" class="wide">Join room</button><button id="go-create" class="red wide">Create room</button></nav>`;
+    const join = page === 'join';
+    return `${logo()}${panel(join ? 'Join room' : 'Create room', `
+      ${join ? `<input id="code" class="code" maxlength="6" autocapitalize="characters" autocomplete="off" placeholder="CODE" aria-label="Room code" value="${esc(invited())}">` : ''}
+      <input id="name" maxlength="14" autocomplete="nickname" placeholder="Your name" aria-label="Your name" value="${esc(prefs.name)}">${picker()}
+      <button id="${join ? 'join' : 'create'}" class="red wide">${join ? 'Join the room' : 'Make the room'}</button>`)}
+      <button id="back" class="ghost">Back</button>`;
   },
   wait() {
     return `${logo()}${panel('Joining', `<div class="preview">${Squad.img(prefs.hero, prefs.finish, 'big')}<strong>${esc(session.name)}</strong></div><p class="note">Knocking on room ${esc(session.code)}…</p><button id="leave">Cancel</button>`)}`;
@@ -224,7 +228,7 @@ const screens = {
         <label class="check"><input type="checkbox" id="waitAll" ${state.waitAll ? 'checked' : ''}> Wait for every vote after time runs out</label>
         <button id="start" class="green wide" ${why !== 'Start game' ? 'disabled' : ''}>${why}</button>`)
       : '<p class="note chip">The host starts the game.</p>'}
-    <button id="leave" class="ghost">${endArmed ? 'Tap again to close the room' : isHost() ? 'Close room' : 'Leave room'}</button>`;
+    ${exit()}`;
   },
   vote() {
     const inRound = state.options.includes(myId());
@@ -267,7 +271,7 @@ const screens = {
     ${panel('Share of all votes', meterRows([...state.players].sort((a, b) => b.v - a.v).slice(0, 50), p => p.v, all))}
     ${panel('The receipts', `<ul class="recap">${(state.history || []).map(h => `<li><span>${esc(h.q)}</span><strong>${h.who.length ? esc(h.who.join(' & ')) : 'Nobody'}</strong><small>${h.top} of ${h.total}</small></li>`).join('')}</ul>`)}
     ${isHost() ? '<button id="again" class="green wide">Play another round</button>' : '<p class="note chip">Waiting for the host…</p>'}
-    <button id="leave" class="ghost">${endArmed ? 'Tap again to close the room' : isHost() ? 'Close room' : 'Leave room'}</button>`;
+    ${exit()}`;
   },
 };
 
@@ -293,14 +297,14 @@ function morph(a, b) {
 
 function render() {
   const phase = !session ? 'home' : !state ? 'wait' : state.phase;
-  const key = [phase, state?.number].join();
+  const key = [phase, page, state?.number].join();
   const mood = phase === 'wait' ? 'lobby' : phase;
   if (sky.dataset.mood !== mood || sky.dataset.w != innerWidth) { sky.dataset.mood = mood; sky.dataset.w = innerWidth; Sky.paint(sky, mood); }
   document.body.dataset.phase = phase;
   const tmp = document.createElement('main');
   tmp.innerHTML = screens[phase]();
   const fresh = key !== shown;
-  if (fresh) { search = ''; endArmed = false; app.replaceChildren(...tmp.childNodes); scrollTo(0, 0); }
+  if (fresh) { search = ''; app.replaceChildren(...tmp.childNodes); scrollTo(0, 0); }
   else morph(app, tmp);
   shown = key;
   const cap = $('.keycap');
@@ -330,11 +334,39 @@ function entrance() {
 
 const inviteLink = () => `${location.origin}${location.pathname}?room=${state.code}`;
 
+/* ───── pages and hold-to-close ───── */
+function go(to) { page = to; history.pushState({ page: to }, ''); render(); }
+addEventListener('popstate', e => { page = e.state?.page || ''; if (!session) render(); });
+
+function hold(btn, on) {
+  cancelAnimationFrame(holding); holding = 0;
+  btn.classList.toggle('holding', on);
+  const fill = btn.querySelector('i');
+  if (!on) { fill.style.transform = 'scaleX(0)'; return; }
+  const start = performance.now();
+  const step = now => {
+    if (!btn.isConnected) return;
+    const k = Math.min(1, (now - start) / 1600);
+    fill.style.transform = `scaleX(${k})`;
+    if (k < 1) holding = requestAnimationFrame(step);
+    else { holding = 0; navigator.vibrate?.(60); Keycap.click(); leave(); }
+  };
+  holding = requestAnimationFrame(step);
+}
+const held = () => $('#hold');
+app.addEventListener('pointerdown', e => { const b = e.target.closest('#hold'); if (b && e.button === 0) hold(b, true); });
+['pointerup', 'pointercancel', 'blur'].forEach(t => addEventListener(t, () => holding && held() && hold(held(), false)));
+app.addEventListener('pointerout', e => { const b = e.target.closest('#hold'); if (b && !b.contains(e.relatedTarget)) hold(b, false); });
+app.addEventListener('contextmenu', e => e.target.closest('#hold') && e.preventDefault());
+app.addEventListener('keydown', e => { if (e.target.id === 'hold' && !e.repeat && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); hold(e.target, true); } });
+app.addEventListener('keyup', e => { if (e.target.id === 'hold') hold(e.target, false); });
+
 /* ───── input ───── */
 app.addEventListener('click', async e => {
   const b = e.target.closest('button');
   if (!b || b.disabled) return;
-  Keycap.click(true);
+  if (b.id === 'hold') return Keycap.click();
+  Keycap.click();
   const d = b.dataset;
   if (d.hero !== undefined || d.finish !== undefined) {
     if (d.hero !== undefined) prefs.hero = +d.hero; else prefs.finish = +d.finish;
@@ -361,9 +393,10 @@ app.addEventListener('click', async e => {
     case 'reveal': return action('reveal');
     case 'next': return action('next', { number: state.number });
     case 'again': return action('again');
-    case 'leave':
-      if (isHost() && !endArmed) { endArmed = true; return render(); }
-      return leave();
+    case 'go-join': return go('join');
+    case 'go-create': return go('create');
+    case 'back': return history.back();
+    case 'leave': return leave();
     case 'share':
       try { await navigator.clipboard.writeText(inviteLink()); toast('Invite link copied.'); } catch { toast(inviteLink()); }
   }
@@ -373,7 +406,7 @@ app.addEventListener('input', e => { if (e.target.id === 'search') { search = e.
 app.addEventListener('keydown', e => {
   if (e.key !== 'Enter' || e.isComposing) return;
   if (e.target.id === 'q') { e.preventDefault(); $('#add').click(); }
-  if (e.target.id === 'name' || e.target.id === 'code') $('#code').value ? $('#join').click() : $('#create')?.click();
+  if (e.target.id === 'name' || e.target.id === 'code') ($('#join') || $('#create'))?.click();
 });
 addEventListener('resize', () => { if (sky.dataset.w != innerWidth) render(); });
 document.addEventListener('visibilitychange', () => {
