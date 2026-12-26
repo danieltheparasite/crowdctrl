@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: crowdctrl
+    runtime: static
+    buildCommand: "true"
+    staticPublishPath: public
